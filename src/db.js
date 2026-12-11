@@ -1,6 +1,14 @@
 import Database from 'better-sqlite3';
 import { config } from './config.js';
-import { DAY_MS, MONTH_DAYS, describeSubscription, parseCustomExpiry, toJakartaIso } from './time.js';
+import {
+  DAY_MS,
+  DEFAULT_TZ,
+  MONTH_DAYS,
+  describeSubscription,
+  isValidTimeZone,
+  parseCustomExpiry,
+  toZonedIso,
+} from './time.js';
 
 const db = new Database(config.dbPath);
 db.pragma('journal_mode = WAL');
@@ -72,6 +80,7 @@ function hydrateUser(row) {
     reminder_enabled: row.reminder_enabled === 1,
     reminder_times: parseTimes(row.reminder_times),
     reminder_last: parseLastReminder(row.reminder_last),
+    timezone: row.timezone || DEFAULT_TZ,
     subscription_type: row.subscription_type || 'permanent',
     subscription_months: row.subscription_months ?? null,
     subscription_days: row.subscription_days ?? null,
@@ -99,6 +108,7 @@ function migrate() {
       reminder_enabled INTEGER NOT NULL DEFAULT 1 CHECK (reminder_enabled IN (0, 1)),
       reminder_times TEXT NOT NULL DEFAULT '["08:30","14:00","20:00"]',
       reminder_last TEXT,
+      timezone TEXT NOT NULL DEFAULT 'Asia/Jakarta',
       created_at TEXT NOT NULL
     );
   `);
@@ -106,6 +116,10 @@ function migrate() {
   const userCols = db.prepare(`PRAGMA table_info(users)`).all().map((c) => c.name);
   if (!userCols.includes('reminder_last')) {
     db.exec(`ALTER TABLE users ADD COLUMN reminder_last TEXT`);
+  }
+  // Zona waktu per pengguna. Database lama otomatis memakai Asia/Jakarta agar perilaku tidak berubah.
+  if (!userCols.includes('timezone')) {
+    db.exec(`ALTER TABLE users ADD COLUMN timezone TEXT NOT NULL DEFAULT '${DEFAULT_TZ}'`);
   }
 
   // Kolom langganan ditambahkan satu per satu. Semua pengguna lama otomatis permanen lewat DEFAULT.
@@ -143,13 +157,21 @@ function migrate() {
   const userCount = db.prepare(`SELECT COUNT(*) AS c FROM users`).get().c;
   if (userCount === 0 && config.allowed.length > 0) {
     const insertUser = db.prepare(`
-      INSERT OR IGNORE INTO users (name, phone, is_active, reminder_enabled, reminder_times, reminder_last, created_at)
-      VALUES (?, ?, 1, ?, ?, ?, ?)
+      INSERT OR IGNORE INTO users (name, phone, is_active, reminder_enabled, reminder_times, reminder_last, timezone, created_at)
+      VALUES (?, ?, 1, ?, ?, ?, ?, ?)
     `);
     config.allowed.forEach((rawPhone, idx) => {
       const phone = normalizePhone(rawPhone);
       if (phone) {
-        insertUser.run(`Pengguna ${idx + 1}`, phone, initialEnabled, initialTimes, idx === 0 ? initialLast : null, now());
+        insertUser.run(
+          `Pengguna ${idx + 1}`,
+          phone,
+          initialEnabled,
+          initialTimes,
+          idx === 0 ? initialLast : null,
+          config.timezone,
+          now(),
+        );
       }
     });
   }
@@ -265,12 +287,13 @@ function migrate() {
     CREATE INDEX IF NOT EXISTS one_off_by_user ON one_off_reminders(user_id, status, remind_at);
   `);
 
-  // Pengguna lama belum punya tanggal mulai: isi dari created_at dalam format WIB.
-  const missingStart = db.prepare(`SELECT id, created_at FROM users WHERE subscribed_at IS NULL`).all();
+  // Pengguna lama belum punya tanggal mulai: isi dari created_at pada zona waktu pengguna.
+  const missingStart = db.prepare(`SELECT id, created_at, timezone FROM users WHERE subscribed_at IS NULL`).all();
   const fillStart = db.prepare(`UPDATE users SET subscribed_at = ? WHERE id = ?`);
   for (const row of missingStart) {
     const created = new Date(row.created_at);
-    fillStart.run(toJakartaIso(Number.isNaN(created.getTime()) ? new Date() : created), row.id);
+    const tz = row.timezone || DEFAULT_TZ;
+    fillStart.run(toZonedIso(Number.isNaN(created.getTime()) ? new Date() : created, tz), row.id);
   }
 }
 
@@ -333,7 +356,17 @@ export function getActiveUserByPhone(rawPhone) {
   return hydrateUser(row);
 }
 
-export const createUser = db.transaction(({ name, phone: rawPhone, plan, nowDate = new Date() }) => {
+// Zona waktu admin bisa dikosongkan agar pengguna baru memakai zona default server (config.timezone).
+function resolveTimezone(raw) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return config.timezone;
+  const tz = String(raw).trim();
+  if (!isValidTimeZone(tz)) {
+    throw new Error('Zona waktu tidak dikenal. Gunakan nama zona IANA, misalnya Asia/Jakarta atau Asia/Singapore.');
+  }
+  return tz;
+}
+
+export const createUser = db.transaction(({ name, phone: rawPhone, plan, timezone, nowDate = new Date() }) => {
   const cleanName = typeof name === 'string' ? name.trim() : '';
   if (!cleanName) throw new Error('Nama pengguna wajib diisi.');
   if (cleanName.length > 80) throw new Error('Nama maksimal 80 karakter.');
@@ -345,15 +378,17 @@ export const createUser = db.transaction(({ name, phone: rawPhone, plan, nowDate
     );
   }
 
+  const tz = resolveTimezone(timezone);
+
   const exists = db.prepare(`SELECT id FROM users WHERE phone = ?`).get(phone);
   if (exists) throw new Error(`Nomor ${phone} sudah terdaftar.`);
 
   const info = db
     .prepare(
-      `INSERT INTO users (name, phone, is_active, reminder_enabled, reminder_times, created_at)
-       VALUES (?, ?, 1, 1, ?, ?)`,
+      `INSERT INTO users (name, phone, is_active, reminder_enabled, reminder_times, timezone, created_at)
+       VALUES (?, ?, 1, 1, ?, ?, ?)`,
     )
-    .run(cleanName, phone, JSON.stringify(DEFAULT_REMINDER_TIMES), now());
+    .run(cleanName, phone, JSON.stringify(DEFAULT_REMINDER_TIMES), tz, now());
 
   const user = getUserById(info.lastInsertRowid);
   // Paket tidak valid melempar error di sini dan seluruh transaksi (termasuk INSERT pengguna) dibatalkan.
@@ -366,6 +401,17 @@ export const updateUser = db.transaction((id, patch = {}) => {
   const nowDate = patch.nowDate ?? new Date();
   let current = getUserById(id);
   if (!current) throw new Error('Pengguna tidak ditemukan.');
+
+  // Zona waktu diterapkan lebih dulu supaya tanggal berakhir paket baru ikut memakai zona yang benar.
+  const nextTimezone =
+    patch.timezone !== undefined && String(patch.timezone).trim() !== ''
+      ? resolveTimezone(patch.timezone)
+      : current.timezone;
+  if (nextTimezone !== current.timezone) {
+    db.prepare(`UPDATE users SET timezone = ? WHERE id = ?`).run(nextTimezone, current.id);
+    current = getUserById(current.id);
+  }
+
   if (patch.plan) {
     applyPlan(current.id, patch.plan, nowDate);
     current = getUserById(current.id);
@@ -398,10 +444,11 @@ export const updateUser = db.transaction((id, patch = {}) => {
     throw new Error('Langganan sudah habis. Perpanjang atau ubah paket dulu sebelum mengaktifkan layanan.');
   }
 
-  db.prepare(`UPDATE users SET name = ?, phone = ?, is_active = ? WHERE id = ?`).run(
+  db.prepare(`UPDATE users SET name = ?, phone = ?, is_active = ?, timezone = ? WHERE id = ?`).run(
     nextName,
     nextPhone,
     nextActive,
+    nextTimezone,
     current.id,
   );
   if (nextActive === 1 && !current.is_active) notifySubscriptionUpdated(current.id);
@@ -464,7 +511,7 @@ function toWholeNumber(value, label, { min, max }) {
   return n;
 }
 
-function resolvePlan(plan, nowDate) {
+function resolvePlan(plan, nowDate, tz = DEFAULT_TZ) {
   const type = plan?.type;
   if (!SUBSCRIPTION_TYPES.has(type)) {
     throw new Error('Tipe paket tidak valid. Pilih bulanan, custom atau trial, atau permanen.');
@@ -474,30 +521,30 @@ function resolvePlan(plan, nowDate) {
   if (type === 'monthly') {
     const months = toWholeNumber(plan.months, 'Jumlah bulan', { min: 1, max: MAX_MONTHS });
     const days = months * MONTH_DAYS;
-    return { type, months, days, expiresAt: toJakartaIso(new Date(nowDate.getTime() + days * DAY_MS)) };
+    return { type, months, days, expiresAt: toZonedIso(new Date(nowDate.getTime() + days * DAY_MS), tz) };
   }
 
   if (plan.expiresAt) {
-    const { date, iso } = parseCustomExpiry(plan.expiresAt, nowDate);
+    const { date, iso } = parseCustomExpiry(plan.expiresAt, nowDate, tz);
     const days = Math.ceil((date.getTime() - nowDate.getTime()) / DAY_MS);
     return { type, months: null, days, expiresAt: iso };
   }
   const days = toWholeNumber(plan.days, 'Jumlah hari', { min: 1, max: MAX_DAYS });
-  return { type, months: null, days, expiresAt: toJakartaIso(new Date(nowDate.getTime() + days * DAY_MS)) };
+  return { type, months: null, days, expiresAt: toZonedIso(new Date(nowDate.getTime() + days * DAY_MS), tz) };
 }
 
 // Paket baru dihitung dari sekarang, mengaktifkan layanan, dan mengosongkan penanda notifikasi.
 function applyPlan(userId, plan, nowDate) {
   const user = getUserById(userId);
   if (!user) throw new Error('Pengguna tidak ditemukan.');
-  const next = resolvePlan(plan, nowDate);
+  const next = resolvePlan(plan, nowDate, user.timezone);
   db.prepare(
     `UPDATE users
      SET subscription_type = ?, subscription_months = ?, subscription_days = ?,
          subscribed_at = ?, expires_at = ?, renewal_notified_at = NULL, expired_notified_at = NULL,
          is_active = 1
      WHERE id = ?`,
-  ).run(next.type, next.months, next.days, toJakartaIso(nowDate), next.expiresAt, user.id);
+  ).run(next.type, next.months, next.days, toZonedIso(nowDate, user.timezone), next.expiresAt, user.id);
   notifySubscriptionUpdated(user.id);
   return getUserById(user.id);
 }
@@ -521,10 +568,10 @@ export const extendSubscription = db.transaction((userId, input = {}, nowDate = 
   const expiresMs = Date.parse(current.expires_at);
   const stillActive = expiresMs > nowDate.getTime();
   const baseMs = stillActive ? expiresMs : nowDate.getTime();
-  const expiresAt = toJakartaIso(new Date(baseMs + addDays * DAY_MS));
+  const expiresAt = toZonedIso(new Date(baseMs + addDays * DAY_MS), current.timezone);
   const totalMonths = stillActive ? (current.subscription_months ?? 0) + months : months;
   const totalDays = stillActive ? (current.subscription_days ?? 0) + addDays : addDays;
-  const subscribedAt = stillActive ? current.subscribed_at : toJakartaIso(nowDate);
+  const subscribedAt = stillActive ? current.subscribed_at : toZonedIso(nowDate, current.timezone);
 
   db.prepare(
     `UPDATE users
@@ -543,16 +590,16 @@ export function listSubscriptionUsers() {
     .map(hydrateUser);
 }
 
-export function markRenewalNotified(userId, nowDate = new Date()) {
+export function markRenewalNotified(userId, nowDate = new Date(), tz = DEFAULT_TZ) {
   db.prepare(`UPDATE users SET renewal_notified_at = ? WHERE id = ? AND renewal_notified_at IS NULL`).run(
-    toJakartaIso(nowDate),
+    toZonedIso(nowDate, tz),
     Number(userId),
   );
 }
 
-export function markExpiredNotified(userId, nowDate = new Date()) {
+export function markExpiredNotified(userId, nowDate = new Date(), tz = DEFAULT_TZ) {
   db.prepare(`UPDATE users SET expired_notified_at = ? WHERE id = ? AND expired_notified_at IS NULL`).run(
-    toJakartaIso(nowDate),
+    toZonedIso(nowDate, tz),
     Number(userId),
   );
 }
@@ -813,16 +860,23 @@ export const cancelOneOffRemindersByNumbers = db.transaction((userId, numbers) =
   return { valid, invalid };
 });
 
-export function listDueOneOffReminders(cutoffJakartaIso) {
-  return db
+// Jatuh tempo dibandingkan lewat epoch, bukan string ISO, karena offset zona tiap pengguna berbeda.
+export function listDueOneOffReminders(nowDate = new Date()) {
+  const nowMs = nowDate.getTime();
+  const rows = db
     .prepare(
       `SELECT r.id, r.user_id, r.text, r.remind_at, r.status, r.created_at
        FROM one_off_reminders r
        JOIN users u ON u.id = r.user_id
-       WHERE r.status = 'pending' AND u.is_active = 1 AND r.remind_at <= ?
-       ORDER BY r.remind_at ASC, r.id ASC`,
+       WHERE r.status = 'pending' AND u.is_active = 1`,
     )
-    .all(cutoffJakartaIso);
+    .all();
+  return rows
+    .filter((r) => {
+      const dueMs = Date.parse(r.remind_at);
+      return Number.isFinite(dueMs) && dueMs <= nowMs;
+    })
+    .sort((a, b) => Date.parse(a.remind_at) - Date.parse(b.remind_at) || a.id - b.id);
 }
 
 export function markOneOffReminderSent(id) {

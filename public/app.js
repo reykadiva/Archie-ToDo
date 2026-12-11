@@ -1,5 +1,46 @@
-const TZ = 'Asia/Jakarta';
+const DEFAULT_TZ = 'Asia/Jakarta';
+const ZONE_SHORT = {
+  'Asia/Jakarta': 'WIB',
+  'Asia/Pontianak': 'WIB',
+  'Asia/Makassar': 'WITA',
+  'Asia/Jayapura': 'WIT',
+  'Asia/Singapore': 'SGT',
+  'Asia/Kuala_Lumpur': 'MYT',
+};
+const dateFmtCache = new Map();
+const zonedIsoFmtCache = new Map();
 const $ = (selector) => document.querySelector(selector);
+
+// Zona aktif = zona pengguna yang sedang dipilih di dashboard.
+function currentTimezone() {
+  return selectedUser()?.timezone || DEFAULT_TZ;
+}
+
+function zoneLabel(tz = DEFAULT_TZ) {
+  if (ZONE_SHORT[tz]) return ZONE_SHORT[tz];
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', { timeZone: tz, timeZoneName: 'short' }).formatToParts(new Date());
+    return (parts.find((p) => p.type === 'timeZoneName')?.value || tz).replace(/^GMT/, 'UTC');
+  } catch {
+    return tz;
+  }
+}
+
+function zonedParts(date, tz = DEFAULT_TZ) {
+  if (!dateFmtCache.has(tz)) {
+    dateFmtCache.set(
+      tz,
+      new Intl.DateTimeFormat('en-GB', {
+        timeZone: tz,
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+      }),
+    );
+  }
+  const map = Object.fromEntries(dateFmtCache.get(tz).formatToParts(date).map((p) => [p.type, p.value]));
+  return { hour: Number(map.hour), minute: Number(map.minute) };
+}
 
 function h(tag, attrs = {}, ...kids) {
   const el = document.createElement(tag);
@@ -31,7 +72,7 @@ async function api(path, { method = 'GET', body } = {}) {
 }
 
 const dateFmt = new Intl.DateTimeFormat('id-ID', {
-  timeZone: TZ,
+  timeZone: DEFAULT_TZ,
   day: 'numeric',
   month: 'short',
   year: 'numeric',
@@ -39,7 +80,28 @@ const dateFmt = new Intl.DateTimeFormat('id-ID', {
   minute: '2-digit',
   hourCycle: 'h23',
 });
-const fmtDate = (iso) => `${dateFmt.format(new Date(iso)).replace(/\./g, ':').replace(':', '.')} WIB`;
+function dateTimeFormatter(tz = DEFAULT_TZ) {
+  if (tz === DEFAULT_TZ) return dateFmt;
+  const key = `dt:${tz}`;
+  if (!dateFmtCache.has(key)) {
+    dateFmtCache.set(
+      key,
+      new Intl.DateTimeFormat('id-ID', {
+        timeZone: tz,
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+      }),
+    );
+  }
+  return dateFmtCache.get(key);
+}
+
+const fmtDate = (iso, tz = currentTimezone()) =>
+  `${dateTimeFormatter(tz).format(new Date(iso)).replace(/\./g, ':').replace(':', '.')} ${zoneLabel(tz)}`;
 
 function toast(message, tone = 'info') {
   const el = h('div', { class: 'toast', 'data-tone': tone }, message);
@@ -96,38 +158,55 @@ function syncServerClock(payload) {
   if (Number.isFinite(parsed)) serverOffsetMs = parsed - Date.now();
 }
 
-const subDateFmt = new Intl.DateTimeFormat('id-ID', {
-  timeZone: 'Asia/Jakarta',
-  day: '2-digit',
-  month: 'short',
-  year: 'numeric',
-  hour: '2-digit',
-  minute: '2-digit',
-  hour12: false,
-});
+function subDateFormatter(tz = DEFAULT_TZ) {
+  const key = `sub:${tz}`;
+  if (!dateFmtCache.has(key)) {
+    dateFmtCache.set(
+      key,
+      new Intl.DateTimeFormat('id-ID', {
+        timeZone: tz,
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }),
+    );
+  }
+  return dateFmtCache.get(key);
+}
 
-const jakartaIsoFmt = new Intl.DateTimeFormat('sv-SE', {
-  timeZone: 'Asia/Jakarta',
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-  hour: '2-digit',
-  minute: '2-digit',
-  hour12: false,
-});
+function zonedIsoFormatter(tz = DEFAULT_TZ) {
+  if (!zonedIsoFmtCache.has(tz)) {
+    zonedIsoFmtCache.set(
+      tz,
+      new Intl.DateTimeFormat('sv-SE', {
+        timeZone: tz,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }),
+    );
+  }
+  return zonedIsoFmtCache.get(tz);
+}
 
-function formatSubDate(iso) {
+function formatSubDate(iso, tz = currentTimezone()) {
   if (!iso) return '-';
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return '-';
-  return `${subDateFmt.format(new Date(ms))} WIB`;
+  return `${subDateFormatter(tz).format(new Date(ms))} ${zoneLabel(tz)}`;
 }
 
-function toJakartaDatetimeLocal(iso) {
+function toZonedDatetimeLocal(iso, tz = currentTimezone()) {
   if (!iso) return '';
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return '';
-  return jakartaIsoFmt.format(new Date(ms)).replace(' ', 'T');
+  return zonedIsoFormatter(tz).format(new Date(ms)).replace(' ', 'T');
 }
 
 function formatCountdown(ms) {
@@ -145,7 +224,7 @@ function planTypeLabel(sub) {
   if (!sub || sub.permanent) return 'Permanen';
   if (sub.type === 'monthly') return `Bulanan (${sub.months || 1} bulan)`;
   if (sub.days) return `Custom / Trial (${sub.days} hari)`;
-  return 'Custom (Tanggal WIB)';
+  return 'Custom (Tanggal sesuai zona)';
 }
 
 function tickCountdowns() {
@@ -236,11 +315,11 @@ function createPlanPicker(prefix, initialUser = null, onChange = null) {
       h(
         'div',
         {},
-        h('label', { class: 'label', for: `${prefix}-plan-expiry` }, 'Atau tanggal berakhir (WIB)'),
+        h('label', { class: 'label', for: `${prefix}-plan-expiry` }, 'Atau tanggal berakhir'),
         expiryInput,
       ),
     ),
-    h('p', { class: 'hint' }, 'Isi jumlah hari atau pilih tanggal & jam berakhir langsung dalam waktu WIB.'),
+    h('p', { class: 'hint' }, 'Isi jumlah hari atau pilih tanggal & jam berakhir pada zona waktu pengguna.'),
   );
 
   const permanentPanel = h(
@@ -285,7 +364,7 @@ function createPlanPicker(prefix, initialUser = null, onChange = null) {
         expiryInput.value = '';
       } else {
         daysInput.value = '';
-        expiryInput.value = toJakartaDatetimeLocal(sub.expires_at);
+        expiryInput.value = toZonedDatetimeLocal(sub.expires_at, initialUser?.timezone);
       }
     } else {
       daysInput.value = '7';
@@ -308,7 +387,7 @@ function createPlanPicker(prefix, initialUser = null, onChange = null) {
     if (rawExpiry) return { type: 'custom', expiresAt: rawExpiry };
     const days = Number(daysInput.value);
     if (!Number.isInteger(days) || days < 1 || days > 3650) {
-      throw new Error('Isi jumlah hari (1-3650) atau pilih tanggal berakhir WIB.');
+      throw new Error('Isi jumlah hari (1-3650) atau pilih tanggal berakhir sesuai zona waktu pengguna.');
     }
     return { type: 'custom', days };
   }
@@ -338,10 +417,12 @@ const editDialog = $('#edit-user-dialog');
 function openEditUserDialog(user) {
   $('#edit-user-phone').textContent = `Nomor: +${user.phone}`;
   const input = $('#edit-user-name');
+  const tzSelect = $('#edit-user-timezone');
   const errEl = $('#edit-user-error');
   const saveBtn = $('#edit-user-save');
   const planMount = $('#edit-user-plan-mount');
   input.value = user.name;
+  tzSelect.value = user.timezone || DEFAULT_TZ;
   errEl.textContent = '';
 
   let planDirty = false;
@@ -365,6 +446,9 @@ function openEditUserDialog(user) {
         return;
       }
       const body = { name };
+      if (tzSelect.value && tzSelect.value !== (user.timezone || DEFAULT_TZ)) {
+        body.timezone = tzSelect.value;
+      }
       if (planDirty) {
         try {
           body.plan = picker.getPlan();
@@ -712,13 +796,13 @@ function renderUsersPanel(force = false) {
           const h2Status = sub.permanent
             ? 'Tidak berlaku'
             : sub.renewal_notified_at
-              ? `Terkirim (${formatSubDate(sub.renewal_notified_at)})`
+              ? `Terkirim (${formatSubDate(sub.renewal_notified_at, u.timezone)})`
               : 'Belum dikirim';
 
           const offStatus = sub.permanent
             ? 'Tidak berlaku'
             : sub.expired_notified_at
-              ? `Terkirim (${formatSubDate(sub.expired_notified_at)})`
+              ? `Terkirim (${formatSubDate(sub.expired_notified_at, u.timezone)})`
               : 'Belum dikirim';
 
           return h(
@@ -737,7 +821,7 @@ function renderUsersPanel(force = false) {
               h(
                 'p',
                 { class: 'user-meta' },
-                `+${u.phone} · ${u.pending_count ?? 0} tugas pending${oneOffPart} · Pengingat: ${
+                `+${u.phone} · ${u.pending_count ?? 0} tugas pending${oneOffPart} · ${zoneLabel(u.timezone)} · Pengingat: ${
                   u.reminder_enabled ? u.reminder_times.join(', ') : 'Mati'
                 }`,
               ),
@@ -834,12 +918,12 @@ function renderUsersPanel(force = false) {
                 'dl',
                 { class: 'sub-grid' },
                 h('div', {}, h('dt', {}, 'Paket'), h('dd', {}, planTypeLabel(sub))),
-                h('div', {}, h('dt', {}, 'Mulai'), h('dd', {}, formatSubDate(sub.subscribed_at))),
+                h('div', {}, h('dt', {}, 'Mulai'), h('dd', {}, formatSubDate(sub.subscribed_at, u.timezone))),
                 h(
                   'div',
                   {},
                   h('dt', {}, 'Berakhir'),
-                  h('dd', {}, sub.permanent ? 'Tanpa batas waktu' : formatSubDate(sub.expires_at)),
+                  h('dd', {}, sub.permanent ? 'Tanpa batas waktu' : formatSubDate(sub.expires_at, u.timezone)),
                 ),
                 h('div', {}, h('dt', {}, 'Sisa waktu'), countdownEl),
                 h('div', {}, h('dt', {}, 'Notif H-2'), h('dd', {}, h2Status)),
@@ -985,6 +1069,7 @@ $('#user-form').addEventListener('submit', async (event) => {
 
   const name = nameInput.value.trim();
   const phone = phoneInput.value.trim();
+  const timezone = $('#user-timezone-input').value;
   if (!name) {
     errorEl.textContent = 'Isi nama pengguna dulu.';
     nameInput.focus();
@@ -1009,12 +1094,13 @@ $('#user-form').addEventListener('submit', async (event) => {
     try {
       const data = await api('/api/users', {
         method: 'POST',
-        body: { name, phone, plan },
+        body: { name, phone, plan, timezone },
       });
       setSelectedUserId(data.user.id);
       applyUsersResponse(data);
       nameInput.value = '';
       phoneInput.value = '';
+      $('#user-timezone-input').value = DEFAULT_TZ;
       addPlanPicker.reset({ subscription: { type: 'monthly', months: 1 } });
       nameInput.focus();
       await Promise.all([refreshStatus(), refreshTasks(true)]);
@@ -1282,15 +1368,16 @@ let reminder = null;
 function nextReminderText() {
   if (!reminder) return '';
   if (!reminder.enabled) return 'Pengingat otomatis mati untuk pengguna ini.';
-  const nowJakarta = new Date(Date.now() + 7 * 3600 * 1000);
-  const nowMin = nowJakarta.getUTCHours() * 60 + nowJakarta.getUTCMinutes();
+  const tz = reminder.timezone || DEFAULT_TZ;
+  const { hour, minute } = zonedParts(new Date(), tz);
+  const nowMin = hour * 60 + minute;
   const mins = reminder.times.map((t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3)));
   const upcoming = mins.find((m) => m > nowMin);
   const target = upcoming ?? mins[0] + 1440;
   const diff = target - nowMin;
   const label = reminder.times[mins.indexOf(upcoming ?? mins[0])];
   const wait = diff >= 60 ? `${Math.floor(diff / 60)} jam ${diff % 60} menit` : `${diff} menit`;
-  return `Pengingat berikutnya ${upcoming == null ? 'besok ' : ''}pukul ${label} WIB, sekitar ${wait} lagi.`;
+  return `Pengingat berikutnya ${upcoming == null ? 'besok ' : ''}pukul ${label} ${zoneLabel(tz)}, sekitar ${wait} lagi.`;
 }
 
 function lastReminderText() {
@@ -1310,7 +1397,7 @@ function oneOffRow(item) {
       'div',
       { class: 'task-main', style: 'flex-direction: column; gap: 0.125rem; padding-top: 0.25rem' },
       h('span', { class: 'task-text font-semibold' }, item.text),
-      h('span', { class: 'muted small' }, `Jadwal: ${fmtDate(item.remind_at)}`),
+      h('span', { class: 'muted small' }, `Jadwal: ${fmtDate(item.remind_at, reminder.timezone)}`),
     ),
     h(
       'div',
@@ -1380,7 +1467,7 @@ function renderReminders() {
     return;
   }
 
-  $('#reminder-subtitle').textContent = `Pengaturan pengingat untuk ${draft.name} (+${draft.phone}). Zona waktu Asia/Jakarta (WIB).`;
+  $('#reminder-subtitle').textContent = `Pengaturan pengingat untuk ${draft.name} (+${draft.phone}). Zona waktu ${zoneLabel(draft.timezone)} (${draft.timezone}).`;
   const times = draft.times;
 
   keepFocus(() => {
@@ -1406,7 +1493,7 @@ function renderReminders() {
       h(
         'fieldset',
         { class: 'mt-6' },
-        h('legend', { class: 'label' }, 'Jam pengingat harian (WIB)'),
+        h('legend', { class: 'label' }, `Jam pengingat harian (${zoneLabel(draft.timezone)})`),
         times.map((time, i) =>
           h(
             'div',
@@ -1526,7 +1613,7 @@ function renderReminders() {
         h(
           'p',
           { class: 'muted small', style: 'margin-bottom: 1rem' },
-          'Kirim pesan pengingat tunggal pada durasi relatif atau jam spesifik WIB (otomatis besok bila jam sudah lewat hari ini).',
+          `Kirim pesan pengingat tunggal pada durasi relatif atau jam spesifik ${zoneLabel(draft.timezone)} (otomatis besok bila jam sudah lewat hari ini).`,
         ),
         h(
           'form',
@@ -1580,7 +1667,7 @@ function renderReminders() {
             h(
               'div',
               {},
-              h('label', { class: 'label', for: 'oneoff-when' }, 'Waktu / durasi (WIB)'),
+              h('label', { class: 'label', for: 'oneoff-when' }, `Waktu / durasi (${zoneLabel(draft.timezone)})`),
               h('input', {
                 class: 'field',
                 id: 'oneoff-when',

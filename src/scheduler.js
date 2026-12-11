@@ -23,10 +23,10 @@ import { buildExpiredNotice, buildRenewalNotice, formatOneOffDelivery, pendingRe
 import { numberToJid } from './jid.js';
 import {
   RENEWAL_NOTICE_MS,
-  currentJakartaCutoffIso,
   describeSubscription,
-  jakartaParts,
-  toJakartaIso,
+  toZonedIso,
+  zoneLabel,
+  zonedParts,
 } from './time.js';
 import { sendDocument, sendToUser } from './whatsapp.js';
 
@@ -35,8 +35,8 @@ let backupJob = null;
 let lastTickKey = '';
 let tickRunning = false;
 
-function currentJakartaSlot(date = new Date()) {
-  const p = jakartaParts(date);
+function currentSlot(date = new Date(), tz = config.timezone) {
+  const p = zonedParts(date, tz);
   return { hhmm: p.hhmm, key: `${p.ymd} ${p.hhmm}`, stamp: p.stamp };
 }
 
@@ -66,7 +66,7 @@ export function getUserReminderState(userId) {
     times: user.reminder_times,
     last: user.reminder_last,
     oneOffReminders: listOneOffReminders(user.id),
-    timezone: config.timezone,
+    timezone: user.timezone,
   };
 }
 
@@ -112,7 +112,11 @@ export async function sendSubscriptionTestNotice(userId, kind, { nowDate = new D
 
   // Pengguna permanen tidak punya tanggal berakhir, jadi pesan uji memakai contoh 48 jam dari sekarang.
   const sample = describeSubscription(user, nowDate).permanent
-    ? { ...user, subscription_type: 'custom', expires_at: toJakartaIso(new Date(nowDate.getTime() + RENEWAL_NOTICE_MS)) }
+    ? {
+        ...user,
+        subscription_type: 'custom',
+        expires_at: toZonedIso(new Date(nowDate.getTime() + RENEWAL_NOTICE_MS), user.timezone),
+      }
     : user;
   const text =
     kind === 'h2'
@@ -152,7 +156,7 @@ export async function processSubscriptionNotices({
     if (dispatched > 0) await delayFn({ userId: user.id, kind: 'expired' });
     try {
       await sendFn(user, buildExpiredNotice(user));
-      markExpiredNotified(user.id, nowDate);
+      markExpiredNotified(user.id, nowDate, user.timezone);
       dispatched++;
       result.expiredNotified++;
     } catch (err) {
@@ -168,7 +172,7 @@ export async function processSubscriptionNotices({
     if (dispatched > 0) await delayFn({ userId: user.id, kind: 'renewal' });
     try {
       await sendFn(user, buildRenewalNotice(user, nowDate));
-      markRenewalNotified(user.id, nowDate);
+      markRenewalNotified(user.id, nowDate, user.timezone);
       dispatched++;
       result.renewalNotified++;
     } catch (err) {
@@ -186,8 +190,7 @@ export async function processDueOneOffReminders({
   sendFn = sendToUser,
   delayFn = async () => sleep(randomAntiBanDelayMs()),
 } = {}) {
-  const cutoff = currentJakartaCutoffIso(nowDate);
-  const dueItems = listDueOneOffReminders(cutoff);
+  const dueItems = listDueOneOffReminders(nowDate);
   let dispatched = initialDispatched;
   let sentCount = 0;
 
@@ -241,7 +244,8 @@ export async function runWeeklyBackup() {
     return { sent: false, reason: 'Tidak ada nomor tujuan backup.' };
   }
 
-  const { stamp } = currentJakartaSlot();
+  const { stamp } = currentSlot(new Date(), config.timezone);
+  const zone = zoneLabel(config.timezone);
   const fileName = `archie-todo-backup-${stamp}.db`;
   const tempPath = path.join(os.tmpdir(), `${fileName}-${process.pid}-${Date.now()}`);
 
@@ -251,7 +255,7 @@ export async function runWeeklyBackup() {
       recipient.jid,
       tempPath,
       fileName,
-      `Backup otomatis mingguan database Archie ToDo (${stamp} WIB).`,
+      `Backup otomatis mingguan database Archie ToDo (${stamp} ${zone}).`,
     );
     log.info({ target: recipient.label, fileName }, 'auto-backup mingguan terkirim');
     return { sent: true, target: recipient.label, fileName };
@@ -263,25 +267,24 @@ export async function runWeeklyBackup() {
   }
 }
 
-// Satu putaran menit WIB. Langganan diproses lebih dulu agar pengguna yang baru habis tidak ikut menerima pengingat.
+// Satu putaran per menit. Jam pengingat harian dibaca dari zona waktu masing-masing pengguna.
+// Langganan diproses lebih dulu agar pengguna yang baru habis tidak ikut menerima pengingat.
 export async function processTick({ nowDate = new Date(), sendFn = sendToUser, delayFn = antiBanDelay } = {}) {
-  const { hhmm } = currentJakartaSlot(nowDate);
   const subscription = await processSubscriptionNotices({ nowDate, sendFn, delayFn });
   let dispatched = subscription.dispatched;
 
-  const dueUsers = listActiveUsers().filter(
-    (user) =>
-      user.reminder_enabled &&
-      user.reminder_times.includes(hhmm) &&
-      !describeSubscription(user, nowDate).expired,
-  );
+  const dueUsers = listActiveUsers()
+    .filter((user) => user.reminder_enabled && !describeSubscription(user, nowDate).expired)
+    .map((user) => ({ user, hhmm: zonedParts(nowDate, user.timezone).hhmm }))
+    .filter(({ user, hhmm }) => user.reminder_times.includes(hhmm));
 
-  for (const user of dueUsers) {
-    if (dispatched > 0 && pendingReminder(user.id, `${hhmm} WIB`)) {
+  for (const { user, hhmm } of dueUsers) {
+    const label = `${hhmm} ${zoneLabel(user.timezone)}`;
+    if (dispatched > 0 && pendingReminder(user.id, label)) {
       await delayFn({ userId: user.id, kind: 'daily' });
     }
     try {
-      const result = await runUserReminder(user.id, { label: `${hhmm} WIB`, sendFn, nowDate });
+      const result = await runUserReminder(user.id, { label, sendFn, nowDate });
       if (result.sent) dispatched++;
     } catch (err) {
       log.error({ err, userId: user.id }, 'pengingat pengguna gagal dijalankan');
@@ -294,7 +297,7 @@ export async function processTick({ nowDate = new Date(), sendFn = sendToUser, d
 
 async function tick() {
   const nowDate = new Date();
-  const { key } = currentJakartaSlot(nowDate);
+  const { key } = currentSlot(nowDate, config.timezone);
   if (key === lastTickKey || tickRunning) return;
   lastTickKey = key;
   tickRunning = true;
@@ -318,7 +321,7 @@ export function applySchedule() {
     { timezone: config.timezone },
   );
 
-  // Auto-backup mingguan setiap hari Minggu pukul 03:00 WIB.
+  // Auto-backup mingguan setiap hari Minggu pukul 03:00 pada zona waktu server.
   backupJob = cron.schedule(
     '0 3 * * 0',
     () => {
@@ -329,6 +332,6 @@ export function applySchedule() {
 
   log.info(
     { timezone: config.timezone },
-    'scheduler aktif: pengingat harian, sekali jalan, masa aktif langganan, dan auto-backup mingguan',
+    'scheduler aktif: pengingat harian mengikuti zona tiap pengguna, pengingat sekali jalan, masa aktif langganan, dan auto-backup mingguan',
   );
 }

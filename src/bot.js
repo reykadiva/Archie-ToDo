@@ -16,10 +16,11 @@ import {
 } from './db.js';
 import {
   describeSubscription,
-  formatJakartaDateTime,
-  formatJakartaReminderLabel,
+  formatDateTime,
+  formatReminderLabel,
   formatRemaining,
   parseOneOffSchedule,
+  zoneLabel,
 } from './time.js';
 
 const MARK = { pending: '❌', done: '✅' };
@@ -72,16 +73,16 @@ const FULL_MENU = [
   '• `rapihin` mengarsipkan tugas yang sudah selesai dan menomori ulang sisa tugas pending mulai dari 1.',
   '• `reset` mengarsipkan seluruh sesi saat ini dan memulai sesi baru.',
   '',
-  '*Pengingat Sekali Jalan (WIB)*',
+  '*Pengingat Sekali Jalan*',
   '• `ingetin 30m angkat jemuran` pengingat 30 menit lagi (`m` menit, `j` jam, misal `2j`, `1j30m`).',
-  '• `ingetin 16:30 bayar listrik` atau `ingetin 16.30 bayar listrik` pengingat jam spesifik WIB (otomatis besok jika sudah lewat).',
+  '• `ingetin 16:30 bayar listrik` atau `ingetin 16.30 bayar listrik` pengingat pada jam itu di zona waktu Anda (otomatis besok jika sudah lewat).',
   '• `ingetin` atau `ingetin list` melihat daftar pengingat sekali jalan yang aktif.',
   '• `ingetin hapus 1` atau `ingetin hapus 1 2` membatalkan pengingat sekali jalan.',
   '',
-  '*Pengingat Harian Rutin (WIB)*',
-  '• `jam` melihat status dan jadwal pengingat harian Anda.',
+  '*Pengingat Harian Rutin*',
+  '• `jam` melihat status, zona waktu, dan jadwal pengingat harian Anda.',
   '• `jam on` / `jam off` menyalakan atau mematikan pengingat harian.',
-  '• `jam 08:00 13:30 20:00` mengatur jam pengingat harian (format 24 jam HH:MM).',
+  '• `jam 08:00 13:30 20:00` mengatur jam pengingat harian pada zona waktu Anda (format 24 jam HH:MM).',
   '',
   '*Langganan*',
   '• `paket` atau `status` melihat tipe paket, tanggal mulai, tanggal berakhir, dan sisa waktu Anda.',
@@ -131,6 +132,7 @@ export function formatOneOffDelivery(item) {
 
 function formatOneOffList(userId, nowDate = new Date()) {
   const items = listOneOffReminders(userId);
+  const tz = getUserById(userId)?.timezone;
   const hint = [
     'Perintah:',
     '• `ingetin 30m angkat jemuran` atau `ingetin 16:30 bayar listrik`',
@@ -141,7 +143,7 @@ function formatOneOffList(userId, nowDate = new Date()) {
     return `*Pengingat Sekali Jalan*\nBelum ada pengingat aktif.\n\n${hint}`;
   }
   const rows = items.map(
-    (r) => `${r.n}. ⏰ *${r.text}*\n   Jadwal: ${formatJakartaReminderLabel(r.remind_at, nowDate)}`,
+    (r) => `${r.n}. ⏰ *${r.text}*\n   Jadwal: ${formatReminderLabel(r.remind_at, nowDate, tz)}`,
   );
   return `*Pengingat Sekali Jalan Aktif*\n${rows.join('\n')}\n\n${hint}`;
 }
@@ -152,7 +154,8 @@ function formatReminderStatus(user) {
   return [
     '*Pengaturan Pengingat Harian Anda*',
     `Status: *${stateLabel}*`,
-    `Jadwal (WIB): *${timesLabel}*`,
+    `Zona waktu: *${zoneLabel(user.timezone)}* (${user.timezone})`,
+    `Jadwal (${zoneLabel(user.timezone)}): *${timesLabel}*`,
     '',
     'Perintah pengingat harian:',
     '• `jam on` atau `jam off` untuk menyalakan/mematikan.',
@@ -240,7 +243,7 @@ function handleIngetinCommand(userId, argText, nowDate = new Date()) {
 
   let parsed;
   try {
-    parsed = parseOneOffSchedule(whenSpec, nowDate);
+    parsed = parseOneOffSchedule(whenSpec, nowDate, getUserById(userId)?.timezone);
   } catch (err) {
     return [
       err.message,
@@ -308,20 +311,21 @@ function planLabel(info) {
   return info.days ? `Custom atau Trial (${info.days} hari)` : 'Custom atau Trial';
 }
 
-const whenText = (iso) => (iso ? formatJakartaDateTime(iso) : '-');
+const whenText = (iso, tz) => (iso ? formatDateTime(iso, tz) : '-');
 
 export function formatSubscriptionStatus(user, nowDate = new Date()) {
   const info = describeSubscription(user, nowDate);
+  const tz = user.timezone;
   const lines = [
     '*Paket Langganan Anda*',
     `Paket: ${planLabel(info)}`,
-    `Mulai: ${whenText(info.subscribed_at)}`,
+    `Mulai: ${whenText(info.subscribed_at, tz)}`,
   ];
   if (info.permanent) {
     lines.push('Berakhir: tanpa batas waktu', 'Sisa waktu: tidak terbatas');
   } else {
     lines.push(
-      `Berakhir: ${whenText(info.expires_at)}`,
+      `Berakhir: ${whenText(info.expires_at, tz)}`,
       `Sisa waktu: ${info.expired ? 'habis' : formatRemaining(info.remaining_ms)}`,
     );
   }
@@ -330,7 +334,7 @@ export function formatSubscriptionStatus(user, nowDate = new Date()) {
   return lines.join('\n');
 }
 
-// Pesan H-2: sisa waktu lebih dulu, lalu tanggal berakhir dalam WIB.
+// Pesan H-2: sisa waktu lebih dulu, lalu tanggal berakhir pada zona waktu pengguna.
 export function buildRenewalNotice(user, nowDate = new Date(), { test = false } = {}) {
   const info = describeSubscription(user, nowDate);
   const remaining = Math.max(0, info.remaining_ms ?? 0);
@@ -339,7 +343,7 @@ export function buildRenewalNotice(user, nowDate = new Date(), { test = false } 
     '*Pemberitahuan Perpanjangan Layanan*',
     `Halo ${user.name}, masa aktif layanan Archie ToDo Anda hampir habis.`,
     `Sisa waktu: ${formatRemaining(remaining)}`,
-    `Berakhir: ${whenText(info.expires_at)}`,
+    `Berakhir: ${whenText(info.expires_at, user.timezone)}`,
     '',
     'Hubungi admin untuk memperpanjang sebelum masa aktif habis. Setelah habis, bot berhenti mencatat tugas dan mengirim pengingat sampai layanan diperpanjang.',
   );
@@ -351,23 +355,23 @@ export function buildExpiredNotice(user, { test = false } = {}) {
   lines.push(
     '*Layanan Dinonaktifkan*',
     `Halo ${user.name}, layanan Archie ToDo Anda telah dinonaktifkan karena masa aktif berakhir.`,
-    `Berakhir: ${whenText(user.expires_at)}`,
+    `Berakhir: ${whenText(user.expires_at, user.timezone)}`,
     '',
     'Hubungi admin untuk perpanjangan. Data tugas Anda tetap tersimpan dan layanan aktif kembali otomatis setelah diperpanjang.',
   );
   return lines.join('\n');
 }
 
-export function buildServiceOffReply(info) {
+export function buildServiceOffReply(info, tz) {
   if (info.expired) {
     return [
-      `Layanan bot sedang nonaktif karena masa aktif telah habis pada ${whenText(info.expires_at)}.`,
+      `Layanan bot sedang nonaktif karena masa aktif telah habis pada ${whenText(info.expires_at, tz)}.`,
       '',
       'Hubungi admin untuk perpanjangan agar layanan aktif kembali. Data tugas Anda tetap tersimpan.',
     ].join('\n');
   }
   return [
-    `Layanan bot sedang dinonaktifkan oleh admin. Masa aktif Anda sampai ${whenText(info.expires_at)}.`,
+    `Layanan bot sedang dinonaktifkan oleh admin. Masa aktif Anda sampai ${whenText(info.expires_at, tz)}.`,
     '',
     'Hubungi admin untuk mengaktifkannya kembali.',
   ].join('\n');
@@ -400,7 +404,7 @@ function serviceGate(userId, nowDate, jid = null) {
     }
   }
   serviceGateCooldowns.set(gateKey, { userId: user.id, sentAt: nowMs });
-  return { blocked: true, reply: buildServiceOffReply(info) };
+  return { blocked: true, reply: buildServiceOffReply(info, user.timezone) };
 }
 
 export function handleText(userId, raw, { nowDate = new Date(), jid = null } = {}) {

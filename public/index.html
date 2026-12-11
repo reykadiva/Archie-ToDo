@@ -132,7 +132,8 @@
           <div class="panel-head">
             <h2 class="text-2xl">Jadwal pengingat</h2>
             <p class="muted small" id="reminder-subtitle">
-              Bot mengirim daftar tugas yang belum selesai milik pengguna terpilih. Zona waktu Asia/Jakarta (WIB).
+              Bot mengirim daftar tugas yang belum selesai milik pengguna terpilih. Jadwal mengikuti zona waktu
+            masing-masing pengguna.
             </p>
           </div>
           <div class="panel-body" id="reminder-body" aria-busy="true">
@@ -193,6 +194,39 @@
                 Format 08xxx atau +628xxx otomatis dinormalisasi menjadi 628xxx. Nomor negara lain wajib memakai kode
                 negara tanpa spasi, misal +6581234567.
               </p>
+              <div class="mt-4">
+                <label class="label" for="user-timezone-input">Zona waktu</label>
+                <select class="field" id="user-timezone-input" name="timezone">
+                  <option value="Asia/Jakarta" selected>WIB — Jakarta (UTC+7)</option>
+                  <option value="Asia/Pontianak">WIB — Pontianak (UTC+7)</option>
+                  <option value="Asia/Makassar">WITA — Makassar (UTC+8)</option>
+                  <option value="Asia/Jayapura">WIT — Jayapura (UTC+9)</option>
+                  <option value="Asia/Singapore">SGT — Singapura (UTC+8)</option>
+                  <option value="Asia/Kuala_Lumpur">MYT — Kuala Lumpur (UTC+8)</option>
+                  <option value="Asia/Bangkok">ICT — Bangkok (UTC+7)</option>
+                  <option value="Asia/Ho_Chi_Minh">ICT — Ho Chi Minh (UTC+7)</option>
+                  <option value="Asia/Manila">PHT — Manila (UTC+8)</option>
+                  <option value="Asia/Hong_Kong">HKT — Hong Kong (UTC+8)</option>
+                  <option value="Asia/Shanghai">CST — Shanghai (UTC+8)</option>
+                  <option value="Asia/Taipei">CST — Taipei (UTC+8)</option>
+                  <option value="Asia/Tokyo">JST — Tokyo (UTC+9)</option>
+                  <option value="Asia/Seoul">KST — Seoul (UTC+9)</option>
+                  <option value="Asia/Kolkata">IST — India (UTC+5:30)</option>
+                  <option value="Asia/Dubai">GST — Dubai (UTC+4)</option>
+                  <option value="Asia/Riyadh">AST — Riyadh (UTC+3)</option>
+                  <option value="Australia/Perth">AWST — Perth (UTC+8)</option>
+                  <option value="Australia/Sydney">Sydney (UTC+10/+11)</option>
+                  <option value="Europe/London">London (UTC+0/+1)</option>
+                  <option value="Europe/Amsterdam">Amsterdam (UTC+1/+2)</option>
+                  <option value="Europe/Berlin">Berlin (UTC+1/+2)</option>
+                  <option value="America/New_York">New York (UTC−5/−4)</option>
+                  <option value="America/Los_Angeles">Los Angeles (UTC−8/−7)</option>
+                  <option value="UTC">UTC</option>
+                </select>
+                <p class="hint">
+                  Pengingat harian dan perintah <code>ingetin 16:30 ...</code> mengikuti zona waktu ini, bukan zona server.
+                </p>
+              </div>
               <div id="user-plan-mount" class="mt-4"></div>
               <div class="user-add-submit mt-4">
                 <button class="btn btn-primary" type="submit" id="user-submit-btn">Tambah pengguna</button>
@@ -223,6 +257,34 @@
         <p class="muted small" id="edit-user-phone" style="margin-bottom: 1rem"></p>
         <label class="label" for="edit-user-name">Nama pengguna</label>
         <input class="field" id="edit-user-name" name="name" type="text" maxlength="80" required />
+        <label class="label" for="edit-user-timezone" style="display: block; margin-top: 1rem">Zona waktu</label>
+        <select class="field" id="edit-user-timezone" name="timezone">
+          <option value="Asia/Jakarta">WIB — Jakarta (UTC+7)</option>
+          <option value="Asia/Pontianak">WIB — Pontianak (UTC+7)</option>
+          <option value="Asia/Makassar">WITA — Makassar (UTC+8)</option>
+          <option value="Asia/Jayapura">WIT — Jayapura (UTC+9)</option>
+          <option value="Asia/Singapore">SGT — Singapura (UTC+8)</option>
+          <option value="Asia/Kuala_Lumpur">MYT — Kuala Lumpur (UTC+8)</option>
+          <option value="Asia/Bangkok">ICT — Bangkok (UTC+7)</option>
+          <option value="Asia/Ho_Chi_Minh">ICT — Ho Chi Minh (UTC+7)</option>
+          <option value="Asia/Manila">PHT — Manila (UTC+8)</option>
+          <option value="Asia/Hong_Kong">HKT — Hong Kong (UTC+8)</option>
+          <option value="Asia/Shanghai">CST — Shanghai (UTC+8)</option>
+          <option value="Asia/Taipei">CST — Taipei (UTC+8)</option>
+          <option value="Asia/Tokyo">JST — Tokyo (UTC+9)</option>
+          <option value="Asia/Seoul">KST — Seoul (UTC+9)</option>
+          <option value="Asia/Kolkata">IST — India (UTC+5:30)</option>
+          <option value="Asia/Dubai">GST — Dubai (UTC+4)</option>
+          <option value="Asia/Riyadh">AST — Riyadh (UTC+3)</option>
+          <option value="Australia/Perth">AWST — Perth (UTC+8)</option>
+          <option value="Australia/Sydney">Sydney (UTC+10/+11)</option>
+          <option value="Europe/London">London (UTC+0/+1)</option>
+          <option value="Europe/Amsterdam">Amsterdam (UTC+1/+2)</option>
+          <option value="Europe/Berlin">Berlin (UTC+1/+2)</option>
+          <option value="America/New_York">New York (UTC−5/−4)</option>
+          <option value="America/Los_Angeles">Los Angeles (UTC−8/−7)</option>
+          <option value="UTC">UTC</option>
+        </select>
         <div id="edit-user-plan-mount" class="mt-4"></div>
         <p class="error-text" id="edit-user-error" role="alert" style="min-height: 1.25rem; margin-top: 0.5rem"></p>
         <div class="dialog-actions">

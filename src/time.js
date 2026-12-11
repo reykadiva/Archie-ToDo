@@ -1,29 +1,56 @@
-const TZ = 'Asia/Jakarta';
-const JAKARTA_OFFSET_MS = 7 * 60 * 60 * 1000;
-
-const partsFmt = new Intl.DateTimeFormat('en-GB', {
-  timeZone: TZ,
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-  hour: '2-digit',
-  minute: '2-digit',
-  second: '2-digit',
-  hourCycle: 'h23',
-});
-
-const humanDayDateFmt = new Intl.DateTimeFormat('id-ID', {
-  timeZone: TZ,
-  weekday: 'long',
-  day: 'numeric',
-  month: 'short',
-  year: 'numeric',
-});
+// Semua waktu disimpan sebagai ISO 8601 dengan offset zona pengguna, sehingga urutan waktu tetap
+// bisa dibandingkan lewat Date.parse. Tampilan dan input jam selalu memakai zona masing-masing pengguna.
+export const DEFAULT_TZ = 'Asia/Jakarta';
 
 const pad2 = (n) => String(n).padStart(2, '0');
+const partsFormatters = new Map();
+const dayFormatters = new Map();
 
-export function jakartaParts(date = new Date()) {
-  const map = Object.fromEntries(partsFmt.formatToParts(date).map((p) => [p.type, p.value]));
+function partsFormatter(tz) {
+  let fmt = partsFormatters.get(tz);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('en-GB', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    });
+    partsFormatters.set(tz, fmt);
+  }
+  return fmt;
+}
+
+function dayFormatter(tz) {
+  let fmt = dayFormatters.get(tz);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('id-ID', {
+      timeZone: tz,
+      weekday: 'long',
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    });
+    dayFormatters.set(tz, fmt);
+  }
+  return fmt;
+}
+
+export function isValidTimeZone(tz) {
+  if (typeof tz !== 'string' || !tz.trim()) return false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function zonedParts(date = new Date(), tz = DEFAULT_TZ) {
+  const map = Object.fromEntries(partsFormatter(tz).formatToParts(date).map((p) => [p.type, p.value]));
   return {
     year: Number(map.year),
     month: Number(map.month),
@@ -37,46 +64,91 @@ export function jakartaParts(date = new Date()) {
   };
 }
 
-// Konversi komponen kalender Asia/Jakarta (UTC+7 tetap) ke objek Date & ISO +07:00 presisi menit.
-export function jakartaWallToIso({ year, month, day, hour, minute }) {
-  const utcMs = Date.UTC(year, month - 1, day, hour, minute, 0, 0) - JAKARTA_OFFSET_MS;
-  const p = jakartaParts(new Date(utcMs));
-  return {
-    date: new Date(utcMs),
-    iso: `${p.ymd}T${pad2(p.hour)}:${pad2(p.minute)}:00+07:00`,
-  };
+function zoneOffsetMs(date, tz) {
+  const p = zonedParts(date, tz);
+  const wallMs = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+  return wallMs - Math.floor(date.getTime() / 1000) * 1000;
 }
 
-export function toJakartaMinuteIso(date = new Date()) {
-  const p = jakartaParts(date);
-  return `${p.ymd}T${pad2(p.hour)}:${pad2(p.minute)}:00+07:00`;
+function formatOffset(offsetMs) {
+  const sign = offsetMs < 0 ? '-' : '+';
+  const abs = Math.abs(offsetMs);
+  return `${sign}${pad2(Math.floor(abs / 3_600_000))}:${pad2(Math.floor((abs % 3_600_000) / 60_000))}`;
 }
 
-// Batas akhir menit berjalan di Asia/Jakarta untuk query jatuh tempo di SQLite.
-export function currentJakartaCutoffIso(date = new Date()) {
-  const p = jakartaParts(date);
-  return `${p.ymd}T${pad2(p.hour)}:${pad2(p.minute)}:59+07:00`;
+// Label pendek zona untuk tampilan WhatsApp/dashboard. Zona Indonesia dan tetangga memakai singkatan
+// yang dikenal pengguna; zona lain memakai offset aktual agar tetap benar saat daylight saving.
+const ZONE_LABELS = {
+  'Asia/Jakarta': 'WIB',
+  'Asia/Pontianak': 'WIB',
+  'Asia/Makassar': 'WITA',
+  'Asia/Jayapura': 'WIT',
+  'Asia/Singapore': 'SGT',
+  'Asia/Kuala_Lumpur': 'MYT',
+};
+
+export function zoneLabel(tz = DEFAULT_TZ) {
+  if (ZONE_LABELS[tz]) return ZONE_LABELS[tz];
+  try {
+    const offset = zoneOffsetMs(new Date(), tz);
+    const sign = offset < 0 ? '-' : '+';
+    const abs = Math.abs(offset);
+    const hours = Math.floor(abs / 3_600_000);
+    const minutes = Math.floor((abs % 3_600_000) / 60_000);
+    return minutes ? `UTC${sign}${hours}:${pad2(minutes)}` : `UTC${sign}${hours}`;
+  } catch {
+    return tz;
+  }
 }
 
-export function formatJakartaReminderLabel(isoOrDate, nowDate = new Date()) {
+// Konversi komponen kalender lokal zona ke Date & ISO dengan offset zona tersebut.
+export function zonedWallToIso({ year, month, day, hour, minute }, tz = DEFAULT_TZ) {
+  const wallMs = Date.UTC(year, month - 1, day, hour, minute, 0, 0);
+  let offset = zoneOffsetMs(new Date(wallMs), tz);
+  let ms = wallMs - offset;
+  // Satu koreksi ulang menangani pergeseran DST di antara perkiraan awal dan waktu sebenarnya.
+  const resolved = zoneOffsetMs(new Date(ms), tz);
+  if (resolved !== offset) {
+    offset = resolved;
+    ms = wallMs - offset;
+  }
+  const date = new Date(ms);
+  const p = zonedParts(date, tz);
+  return { date, iso: `${p.ymd}T${pad2(p.hour)}:${pad2(p.minute)}:00${formatOffset(zoneOffsetMs(date, tz))}` };
+}
+
+export function toZonedMinuteIso(date = new Date(), tz = DEFAULT_TZ) {
+  const p = zonedParts(date, tz);
+  return `${p.ymd}T${pad2(p.hour)}:${pad2(p.minute)}:00${formatOffset(zoneOffsetMs(date, tz))}`;
+}
+
+// Presisi detik, dipakai untuk menyimpan waktu langganan agar urutan teks sama dengan urutan waktu.
+export function toZonedIso(date = new Date(), tz = DEFAULT_TZ) {
+  const p = zonedParts(date, tz);
+  return `${p.ymd}T${pad2(p.hour)}:${pad2(p.minute)}:${pad2(p.second)}${formatOffset(zoneOffsetMs(date, tz))}`;
+}
+
+export function formatReminderLabel(isoOrDate, nowDate = new Date(), tz = DEFAULT_TZ) {
   const target = typeof isoOrDate === 'string' ? new Date(isoOrDate) : isoOrDate;
-  const tp = jakartaParts(target);
-  const np = jakartaParts(nowDate);
-  const tomorrowParts = jakartaParts(new Date(nowDate.getTime() + 24 * 60 * 60 * 1000));
-  const dayDate = humanDayDateFmt.format(target);
+  const tp = zonedParts(target, tz);
+  const np = zonedParts(nowDate, tz);
+  const tomorrowParts = zonedParts(new Date(nowDate.getTime() + 24 * 60 * 60 * 1000), tz);
+  const dayDate = dayFormatter(tz).format(target);
+  const suffix = zoneLabel(tz);
 
   if (tp.ymd === np.ymd) {
-    return `hari ini (${dayDate}) pukul ${tp.hhmm} WIB`;
+    return `hari ini (${dayDate}) pukul ${tp.hhmm} ${suffix}`;
   }
   if (tp.ymd === tomorrowParts.ymd) {
-    return `besok (${dayDate}) pukul ${tp.hhmm} WIB`;
+    return `besok (${dayDate}) pukul ${tp.hhmm} ${suffix}`;
   }
-  return `${dayDate} pukul ${tp.hhmm} WIB`;
+  return `${dayDate} pukul ${tp.hhmm} ${suffix}`;
 }
 
-// Mendukung durasi relatif (30m, 2j, 1j30m), jam WIB (16:30 / 16.30), atau tanggal+jam (YYYY-MM-DD HH:MM).
-export function parseOneOffSchedule(rawSpec, nowDate = new Date()) {
+// Mendukung durasi relatif (30m, 2j, 1j30m), jam lokal (16:30 / 16.30), atau tanggal+jam (YYYY-MM-DD HH:MM).
+export function parseOneOffSchedule(rawSpec, nowDate = new Date(), tz = DEFAULT_TZ) {
   const spec = String(rawSpec || '').trim();
+  const zone = zoneLabel(tz);
   if (!spec) {
     throw new Error('Waktu pengingat wajib diisi.');
   }
@@ -99,18 +171,18 @@ export function parseOneOffSchedule(rawSpec, nowDate = new Date()) {
       throw new Error('Durasi pengingat maksimal 30 hari.');
     }
     const targetDate = new Date(nowDate.getTime() + totalMinutes * 60 * 1000);
-    const tp = jakartaParts(targetDate);
-    const { iso, date } = jakartaWallToIso(tp);
+    const tp = zonedParts(targetDate, tz);
+    const { iso, date } = zonedWallToIso(tp, tz);
     return {
       remindAt: iso,
       date,
       mode: 'relative',
-      isTomorrow: tp.ymd !== jakartaParts(nowDate).ymd,
-      label: formatJakartaReminderLabel(date, nowDate),
+      isTomorrow: tp.ymd !== zonedParts(nowDate, tz).ymd,
+      label: formatReminderLabel(date, nowDate, tz),
     };
   }
 
-  // 2. Tanggal & jam eksplisit WIB: YYYY-MM-DD HH:MM atau YYYY-MM-DDTHH:MM (untuk form dashboard)
+  // 2. Tanggal & jam eksplisit: YYYY-MM-DD HH:MM atau YYYY-MM-DDTHH:MM (nilai input dashboard)
   const fullMatch = spec.match(/^(\d{4})-(\d{2})-(\d{2})[T\s](\d{1,2})[:.](\d{2})$/);
   if (fullMatch) {
     const year = Number(fullMatch[1]);
@@ -121,8 +193,8 @@ export function parseOneOffSchedule(rawSpec, nowDate = new Date()) {
     if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59) {
       throw new Error('Tanggal atau jam tidak valid.');
     }
-    const { iso, date } = jakartaWallToIso({ year, month, day, hour, minute });
-    if (iso <= toJakartaMinuteIso(nowDate)) {
+    const { iso, date } = zonedWallToIso({ year, month, day, hour, minute }, tz);
+    if (iso <= toZonedMinuteIso(nowDate, tz)) {
       throw new Error('Waktu pengingat harus berada di masa depan.');
     }
     return {
@@ -130,11 +202,11 @@ export function parseOneOffSchedule(rawSpec, nowDate = new Date()) {
       date,
       mode: 'datetime',
       isTomorrow: false,
-      label: formatJakartaReminderLabel(date, nowDate),
+      label: formatReminderLabel(date, nowDate, tz),
     };
   }
 
-  // 3. Jam spesifik WIB: 16:30 atau 16.30 (otomatis besok jika sudah lewat/sama dengan menit ini)
+  // 3. Jam lokal: 16:30 atau 16.30 (otomatis besok jika sudah lewat/sama dengan menit ini)
   const clockLookalike = spec.match(/^(\d{1,2})[:.](\d{1,2})$/);
   if (clockLookalike) {
     const hour = Number(clockLookalike[1]);
@@ -142,28 +214,31 @@ export function parseOneOffSchedule(rawSpec, nowDate = new Date()) {
     if (clockLookalike[2].length !== 2 || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
       throw new Error('Format jam tidak valid. Gunakan format 24 jam HH:MM (00:00 sampai 23:59), misalnya 16:30.');
     }
-    const np = jakartaParts(nowDate);
+    const np = zonedParts(nowDate, tz);
     const nowTotal = np.hour * 60 + np.minute;
     const reqTotal = hour * 60 + minute;
     const addDay = reqTotal <= nowTotal ? 1 : 0;
-    const { iso, date } = jakartaWallToIso({
-      year: np.year,
-      month: np.month,
-      day: np.day + addDay,
-      hour,
-      minute,
-    });
+    const { iso, date } = zonedWallToIso(
+      {
+        year: np.year,
+        month: np.month,
+        day: np.day + addDay,
+        hour,
+        minute,
+      },
+      tz,
+    );
     return {
       remindAt: iso,
       date,
       mode: 'clock',
       isTomorrow: addDay === 1,
-      label: formatJakartaReminderLabel(date, nowDate),
+      label: formatReminderLabel(date, nowDate, tz),
     };
   }
 
   throw new Error(
-    'Format waktu tidak dikenali. Gunakan durasi seperti 30m, 2j, 1j30m, atau jam WIB seperti 16:30 / 16.30.',
+    `Format waktu tidak dikenali. Gunakan durasi seperti 30m, 2j, 1j30m, atau jam ${zone} seperti 16:30 / 16.30.`,
   );
 }
 
@@ -173,15 +248,9 @@ export const DAY_MS = 24 * 60 * 60 * 1000;
 export const MONTH_DAYS = 30;
 export const RENEWAL_NOTICE_MS = 48 * 60 * 60 * 1000;
 
-// Format waktu langganan: presisi detik dengan offset tetap +07:00, sehingga urutan teks sama dengan urutan waktu.
-export function toJakartaIso(date = new Date()) {
-  const p = jakartaParts(date);
-  return `${p.ymd}T${pad2(p.hour)}:${pad2(p.minute)}:${pad2(p.second)}+07:00`;
-}
-
-// Menerima "YYYY-MM-DD HH:MM" atau "YYYY-MM-DDTHH:MM" (nilai input datetime-local) sebagai waktu WIB.
-export function parseCustomExpiry(rawSpec, nowDate = new Date()) {
-  const invalid = 'Tanggal berakhir tidak valid. Gunakan tanggal dan jam WIB, misalnya 2026-12-31 23:59.';
+// Menerima "YYYY-MM-DD HH:MM" atau "YYYY-MM-DDTHH:MM" (nilai input datetime-local) sebagai waktu lokal zona.
+export function parseCustomExpiry(rawSpec, nowDate = new Date(), tz = DEFAULT_TZ) {
+  const invalid = `Tanggal berakhir tidak valid. Gunakan tanggal dan jam ${zoneLabel(tz)}, misalnya 2026-12-31 23:59.`;
   const m = String(rawSpec || '')
     .trim()
     .match(/^(\d{4})-(\d{2})-(\d{2})[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?$/);
@@ -191,14 +260,22 @@ export function parseCustomExpiry(rawSpec, nowDate = new Date()) {
   if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
     throw new Error(invalid);
   }
-  const date = new Date(Date.UTC(year, month - 1, day, hour, minute, second) - JAKARTA_OFFSET_MS);
-  const p = jakartaParts(date);
+  const wallMs = Date.UTC(year, month - 1, day, hour, minute, second, 0);
+  let offset = zoneOffsetMs(new Date(wallMs), tz);
+  let ms = wallMs - offset;
+  const resolved = zoneOffsetMs(new Date(ms), tz);
+  if (resolved !== offset) {
+    offset = resolved;
+    ms = wallMs - offset;
+  }
+  const date = new Date(ms);
+  const p = zonedParts(date, tz);
   // Tanggal yang tidak ada di kalender (31 Februari) bergeser ke bulan lain, jadi ditolak di sini.
   if (p.year !== year || p.month !== month || p.day !== day || p.hour !== hour || p.minute !== minute) {
     throw new Error(invalid);
   }
   if (date.getTime() <= nowDate.getTime()) throw new Error('Waktu berakhir harus berada di masa depan.');
-  return { date, iso: toJakartaIso(date) };
+  return { date, iso: toZonedIso(date, tz) };
 }
 
 export function formatRemaining(ms) {
@@ -214,9 +291,9 @@ export function formatRemaining(ms) {
   return parts.join(' ');
 }
 
-export function formatJakartaDateTime(isoOrDate) {
+export function formatDateTime(isoOrDate, tz = DEFAULT_TZ) {
   const target = typeof isoOrDate === 'string' ? new Date(isoOrDate) : isoOrDate;
-  return `${humanDayDateFmt.format(target)} pukul ${jakartaParts(target).hhmm} WIB`;
+  return `${dayFormatter(tz).format(target)} pukul ${zonedParts(target, tz).hhmm} ${zoneLabel(tz)}`;
 }
 
 const STATUS_LABELS = {

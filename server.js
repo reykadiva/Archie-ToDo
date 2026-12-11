@@ -140,6 +140,7 @@ app.post('/api/users', (req, res) => {
       name: req.body?.name,
       phone: req.body?.phone,
       plan: req.body?.plan,
+      timezone: req.body?.timezone,
     });
     res.status(201).json(usersPayload({}, user.id));
   } catch (err) {
@@ -154,6 +155,7 @@ app.patch('/api/users/:id', (req, res) => {
       phone: req.body?.phone,
       is_active: req.body?.is_active,
       plan: req.body?.plan,
+      timezone: req.body?.timezone,
     });
     res.json(usersPayload({}, user.id));
   } catch (err) {
@@ -309,7 +311,7 @@ app.post('/api/one-off-reminders', (req, res) => {
     if (!whenRaw) return res.status(400).json({ error: 'Isi waktu pengingat dulu (misalnya 30m, 2j, atau 16:30).' });
     if (!textRaw) return res.status(400).json({ error: 'Isi pesan pengingat dulu.' });
 
-    const parsed = parseOneOffSchedule(whenRaw);
+    const parsed = parseOneOffSchedule(whenRaw, new Date(), user.timezone);
     const reminder = db.createOneOffReminder(user.id, {
       text: textRaw,
       remindAt: parsed.remindAt,
