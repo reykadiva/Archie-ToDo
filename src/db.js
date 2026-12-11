@@ -34,8 +34,10 @@ export function normalizePhone(raw = '') {
   return digits;
 }
 
+// Nomor internasional tanpa "+" atau spasi (E.164): 9-15 digit dan tidak diawali nol.
+// Contoh: 6281234567890 (Indonesia), 6581234567 (Singapura), 12025550123 (AS).
 export function isValidPhone(phone) {
-  return /^628\d{7,13}$/.test(phone);
+  return /^[1-9]\d{8,14}$/.test(phone);
 }
 
 function parseTimes(raw) {
@@ -338,7 +340,9 @@ export const createUser = db.transaction(({ name, phone: rawPhone, plan, nowDate
 
   const phone = normalizePhone(rawPhone);
   if (!isValidPhone(phone)) {
-    throw new Error('Nomor WhatsApp tidak valid. Gunakan format 08xxx, +628xxx, atau 628xxx (10-15 digit).');
+    throw new Error(
+      'Nomor WhatsApp tidak valid. Pakai kode negara tanpa spasi: 62812xxx (Indonesia) atau +6581234567 (Singapura/negara lain), 9-15 digit.',
+    );
   }
 
   const exists = db.prepare(`SELECT id FROM users WHERE phone = ?`).get(phone);
@@ -375,7 +379,9 @@ export const updateUser = db.transaction((id, patch = {}) => {
   if (patch.phone !== undefined) {
     nextPhone = normalizePhone(patch.phone);
     if (!isValidPhone(nextPhone)) {
-      throw new Error('Nomor WhatsApp tidak valid. Gunakan format 08xxx, +628xxx, atau 628xxx.');
+      throw new Error(
+        'Nomor WhatsApp tidak valid. Pakai kode negara tanpa spasi: 62812xxx (Indonesia) atau +6581234567 (Singapura/negara lain).',
+      );
     }
     const conflict = db.prepare(`SELECT id FROM users WHERE phone = ? AND id != ?`).get(nextPhone, current.id);
     if (conflict) throw new Error(`Nomor ${nextPhone} sudah dipakai pengguna lain.`);

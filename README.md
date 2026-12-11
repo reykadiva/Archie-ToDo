@@ -30,7 +30,7 @@ Archie ToDo connects to WhatsApp via `@whiskeysockets/baileys` (v7) and persists
 
 ### Web Dashboard
 - **Password-Protected with Login Rate Limiting:** Guarded by `DASHBOARD_PASSWORD` using `HttpOnly`, `SameSite=Strict` session cookies. Limits failed login attempts to a maximum of 5 per IP within a 15-minute window (`HTTP 429`), resetting automatically on a successful login or after the window expires.
-- **Multi-User & Subscription Management (`Pengguna` Tab):** Add and edit users with automatic phone normalization (`08xxx` or `+628xxx` to `628xxx`), configure `Bulanan` (30 days/month), `Custom / Trial` (3/7/10-day quick presets, custom day counts, or explicit WIB date/time), or `Permanen` plans, track real-time server-synced countdowns (`server_now`), inspect H-2 and Off notice states, extend access with `+1 Bulan` / `+7 Hari`, or trigger non-mutating `Test Notif H-2` / `Test Notif Off` checks.
+- **Multi-User & Subscription Management (`Pengguna` Tab):** Add and edit users with automatic phone normalization (`08xxx` or `+628xxx` to `628xxx`; numbers from other countries must carry their country code, e.g. `+6581234567`), configure `Bulanan` (30 days/month), `Custom / Trial` (3/7/10-day quick presets, custom day counts, or explicit WIB date/time), or `Permanen` plans, track real-time server-synced countdowns (`server_now`), inspect H-2 and Off notice states, extend access with `+1 Bulan` / `+7 Hari`, or trigger non-mutating `Test Notif H-2` / `Test Notif Off` checks.
 - **Account Switcher & Session Controls:** Switch between registered users to add single/multi-line tasks, toggle completion, delete tasks, tidy completed tasks (`Rapihin sesi`), or archive the entire session (`Reset sesi`).
 - **Daily & One-Off Reminder Management (`Pengingat` Tab):** Configure recurring daily `HH:MM` WIB schedules, send manual test reminders, and view, schedule, or cancel active one-off reminders per user.
 - **One-Click & Weekly Automated Backup:** Download a WAL-safe SQLite snapshot directly via `Unduh Backup` in the top bar, plus automated weekly WhatsApp document backups every Sunday at `03:00` WIB.
@@ -108,7 +108,7 @@ Copy `.env.example` to `.env` and configure the values below:
 | `SERVER_PORT` | No | `3000` | HTTP server port (`PORT` is also supported; Pterodactyl sets `SERVER_PORT` automatically). |
 | `DASHBOARD_PASSWORD` | Yes | *(empty)* | Password required to log into the web dashboard. Protected by a 5-attempt / 15-minute IP rate limit (`HTTP 429`). Login is disabled if empty. |
 | `ALLOWED_NUMBERS` | No | *(empty)* | Comma-separated phone numbers seeded as initial active users when the `users` table is empty on startup. Subsequent user management is done via the Web Dashboard. |
-| `BACKUP_TARGET` | No | First active user | Target phone number (`08xxx` / `628xxx`) to receive the automated weekly SQLite backup document every Sunday at `03:00` WIB. |
+| `BACKUP_TARGET` | No | First active user | Target phone number (`08xxx` / `628xxx`, or any country code such as `+6581234567`) to receive the automated weekly SQLite backup document every Sunday at `03:00` WIB. |
 | `REMINDER_TARGET` | No | *(empty)* | Optional fallback phone number used only when migrating legacy single-user databases without `ALLOWED_NUMBERS`. |
 | `DB_PATH` | No | `./bot.db` | Path to the SQLite database file. |
 | `AUTH_DIR` | No | `./auth_info` | Directory for Baileys multi-file authentication state. |
